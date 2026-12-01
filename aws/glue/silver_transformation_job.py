@@ -4,6 +4,7 @@ from datetime import date
 
 from awsglue.utils import getResolvedOptions
 from pyspark.sql import functions as F
+from pyspark.storagelevel import StorageLevel
 
 from src.silver.actor_processor import ActorProcessor
 from src.silver.address_processor import AddressProcessor
@@ -20,6 +21,10 @@ from src.silver.payment_processor import PaymentProcessor
 from src.silver.rental_processor import RentalProcessor
 from src.silver.staff_processor import StaffProcessor
 from src.silver.store_processor import StoreProcessor
+
+from pyspark.context import SparkContext
+from awsglue.context import GlueContext
+from awsglue.job import Job
 
 
 # ---------------------------------------------------------
@@ -42,6 +47,7 @@ BRONZE_BUCKET = args["BRONZE_BUCKET"]
 SILVER_BUCKET = args["SILVER_BUCKET"]
 QUARANTINE_BUCKET = args["QUARANTINE_BUCKET"]
 BATCH_ID = args["BATCH_ID"]
+
 INGESTION_DATE = date.fromisoformat(
     args["INGESTION_DATE"]
 ).isoformat()
@@ -51,13 +57,13 @@ INGESTION_DATE = date.fromisoformat(
 # 2. SPARK SESSION
 # ---------------------------------------------------------
 
-from pyspark.context import SparkContext
-from awsglue.context import GlueContext
-from awsglue.job import Job
-
 sc = SparkContext.getOrCreate()
 glue_context = GlueContext(sc)
 spark = glue_context.spark_session
+
+# Optimizations for this relatively small dataset
+spark.conf.set("spark.sql.shuffle.partitions", "8")
+spark.conf.set("spark.sql.adaptive.enabled", "true")
 
 job = Job(glue_context)
 job.init(args["JOB_NAME"], args)
@@ -75,6 +81,7 @@ summary = []
 # ---------------------------------------------------------
 
 def read_bronze(table_name):
+
     path = (
         f"s3://{BRONZE_BUCKET}/bronze/{table_name}/"
         f"ingestion_date={INGESTION_DATE}/"
@@ -96,6 +103,7 @@ def read_bronze(table_name):
 # ---------------------------------------------------------
 
 def write_output(df, bucket, layer, table_name):
+
     output_path = (
         f"s3://{bucket}/{layer}/{table_name}/"
         f"ingestion_date={INGESTION_DATE}/"
@@ -111,12 +119,15 @@ def write_output(df, bucket, layer, table_name):
         )
     )
 
-    # Each batch has its own output directory.
-    # Reprocessing the same batch replaces only that directory.
+    # Replace only the current batch output directory
     output_df.write.mode("overwrite").parquet(output_path)
 
     return output_path
 
+
+# ---------------------------------------------------------
+# 6. PROCESS AND WRITE
+# ---------------------------------------------------------
 
 def process_and_write(table_name, result):
     valid_df, rejected_df = result
@@ -153,37 +164,56 @@ def process_and_write(table_name, result):
     print(f"Silver records: {valid_count}")
     print(f"Quarantine records: {rejected_count}")
 
-    return valid_df
+    # Read the completed Silver output back from S3.
+    # This avoids passing the original transformation lineage
+    # into downstream processors.
+    silver_reference_df = spark.read.parquet(silver_path)
+
+    return silver_reference_df
 
 
 # ---------------------------------------------------------
-# 6. PROCESS TABLES IN DEPENDENCY ORDER
+# 7. PROCESS TABLES IN DEPENDENCY ORDER
 # ---------------------------------------------------------
 
 try:
 
+    # -----------------------------------------------------
     # Reference tables
+    # -----------------------------------------------------
+
     country = process_and_write(
         "country",
-        CountryProcessor().process(read_bronze("country")),
+        CountryProcessor().process(
+            read_bronze("country")
+        ),
     )
 
     language = process_and_write(
         "language",
-        LanguageProcessor().process(read_bronze("language")),
+        LanguageProcessor().process(
+            read_bronze("language")
+        ),
     )
 
     category = process_and_write(
         "category",
-        CategoryProcessor().process(read_bronze("category")),
+        CategoryProcessor().process(
+            read_bronze("category")
+        ),
     )
 
     actor = process_and_write(
         "actor",
-        ActorProcessor().process(read_bronze("actor")),
+        ActorProcessor().process(
+            read_bronze("actor")
+        ),
     )
 
+    # -----------------------------------------------------
     # Geographic tables
+    # -----------------------------------------------------
+
     city = process_and_write(
         "city",
         CityProcessor().process(
@@ -200,7 +230,10 @@ try:
         ),
     )
 
+    # -----------------------------------------------------
     # Store and staff relationship
+    # -----------------------------------------------------
+
     store = process_and_write(
         "store",
         StoreProcessor().process(
@@ -218,7 +251,10 @@ try:
         ),
     )
 
+    # -----------------------------------------------------
     # Customer and film
+    # -----------------------------------------------------
+
     customer = process_and_write(
         "customer",
         CustomerProcessor().process(
@@ -236,7 +272,10 @@ try:
         ),
     )
 
+    # -----------------------------------------------------
     # Transaction-related tables
+    # -----------------------------------------------------
+
     inventory = process_and_write(
         "inventory",
         InventoryProcessor().process(
@@ -256,8 +295,11 @@ try:
         ),
     )
 
+    # -----------------------------------------------------
     # Many-to-many relationship tables
-    process_and_write(
+    # -----------------------------------------------------
+
+    film_actor = process_and_write(
         "film_actor",
         FilmActorProcessor().process(
             read_bronze("film_actor"),
@@ -266,7 +308,7 @@ try:
         ),
     )
 
-    process_and_write(
+    film_category = process_and_write(
         "film_category",
         FilmCategoryProcessor().process(
             read_bronze("film_category"),
@@ -275,8 +317,11 @@ try:
         ),
     )
 
-    # Payment depends on rental, customer and staff
-    process_and_write(
+    # -----------------------------------------------------
+    # Payment
+    # -----------------------------------------------------
+
+    payment = process_and_write(
         "payment",
         PaymentProcessor().process(
             read_bronze("payment"),
@@ -287,17 +332,26 @@ try:
     )
 
     # -----------------------------------------------------
-    # 7. FINAL JOB SUMMARY
+    # 8. FINAL JOB SUMMARY
     # -----------------------------------------------------
 
     print("\n========== DATAFORGE SILVER JOB SUMMARY ==========")
+
     print(f"Batch ID: {BATCH_ID}")
     print(f"Ingestion Date: {INGESTION_DATE}")
     print(f"Tables processed: {len(summary)}")
 
-    total_source = sum(x["source_records"] for x in summary)
-    total_silver = sum(x["silver_records"] for x in summary)
-    total_quarantine = sum(x["quarantine_records"] for x in summary)
+    total_source = sum(
+        item["source_records"] for item in summary
+    )
+
+    total_silver = sum(
+        item["silver_records"] for item in summary
+    )
+
+    total_quarantine = sum(
+        item["quarantine_records"] for item in summary
+    )
 
     for item in summary:
         print(item)
@@ -313,6 +367,9 @@ try:
 
     job.commit()
 
+
 except Exception:
+
     print("Silver transformation job failed.")
+
     raise
