@@ -1,508 +1,613 @@
-# DataForge – DVD Rental Modern Data Platform
+# DataForge -- DVD Rental Data Platform
 
-[![Python](https://img.shields.io/badge/Python-3.13%2B-blue?logo=python)](https://www.python.org/)
-[![AWS](https://img.shields.io/badge/AWS-Cloud%20Platform-orange?logo=amazonaws)](https://aws.amazon.com/)
+[![Python](https://img.shields.io/badge/Python-3.x-blue?logo=python)](https://www.python.org/)
+[![AWS](https://img.shields.io/badge/AWS-Serverless-orange?logo=amazonaws)](https://aws.amazon.com/)
 [![Snowflake](https://img.shields.io/badge/Snowflake-Data%20Warehouse-29B5E8?logo=snowflake)](https://www.snowflake.com/)
-[![Architecture](https://img.shields.io/badge/Architecture-Medallion-green)](https://www.databricks.com/glossary/medallion-architecture)
-[![Status](https://img.shields.io/badge/Project-Active-success)]()
+[![Architecture](https://img.shields.io/badge/Architecture-Medallion-green)]()
 
-An end-to-end cloud-based data engineering platform built using Python, AWS, and Snowflake. DataForge processes the PostgreSQL DVD Rental sample dataset through a Medallion Architecture, implementing automated ingestion, data quality validation, quarantine management, and incremental warehouse loading.
+An end-to-end, batch-oriented data engineering platform built with
+Amazon S3, AWS Lambda, AWS Step Functions, DynamoDB, Python, Pandas,
+PyArrow, and Snowflake. DataForge ingests the PostgreSQL DVD Rental
+sample dataset from S3 Landing, preserves raw data in Bronze, validates
+and separates accepted and rejected records into Silver and Quarantine,
+loads curated data into Snowflake Silver, and builds analytical
+dimensions and facts in Snowflake Gold.
 
----
+> **Implementation scope:** The final implemented pipeline documented
+> here uses Amazon S3, AWS Lambda, AWS Step Functions, DynamoDB, and
+> Snowflake. PostgreSQL/RDS and AWS Glue are not part of this final
+> flow. The described deployment was performed through the AWS
+> Management Console, not Terraform.
+
+------------------------------------------------------------------------
+
+## Table of Contents
+
+-   [Project Overview](#project-overview)
+-   [Architecture](#architecture)
+-   [Technology Stack](#technology-stack)
+-   [End-to-End Workflow](#end-to-end-workflow)
+-   [Data Layers](#data-layers)
+-   [Dataset](#dataset)
+-   [AWS Components](#aws-components)
+-   [Snowflake Data Model](#snowflake-data-model)
+-   [Operational Controls](#operational-controls)
+-   [Validation and Observed Results](#validation-and-observed-results)
+-   [Monitoring and Troubleshooting](#monitoring-and-troubleshooting)
+-   [Deployment Overview](#deployment-overview)
+-   [Repository Documentation](#repository-documentation)
+-   [Security Notes](#security-notes)
 
 ## Project Overview
 
-DataForge is designed to demonstrate a modern, scalable, and serverless data engineering pipeline on AWS.
+The goal of DataForge is to turn a collection of operational DVD Rental
+CSV files into trusted, queryable analytical datasets.
 
-The platform ingests DVD Rental source data containing 15 relational tables, processes the data through Bronze and Silver layers, separates invalid records into a Quarantine layer, and loads curated data into Snowflake for analytical processing.
+The platform provides:
 
-The Gold layer transforms Silver data into dimensional models using incremental processing and idempotent MERGE operations.
-
-### Key Objectives
-
-- Build an automated, batch-oriented data ingestion framework.
-- Implement Medallion Architecture (Bronze, Silver, Gold).
-- Develop serverless orchestration using AWS Lambda and Step Functions.
-- Implement data quality checks, duplicate detection, and quarantine handling.
-- Integrate AWS S3 with Snowflake for analytical data processing.
-- Implement incremental loading and idempotent processing.
-- Maintain batch metadata, audit records, and processing watermarks.
-- Deploy and manage cloud resources using AWS services.
-
----
+-   Controlled intake of source CSV files through an S3 Landing bucket
+    and ready marker.
+-   Batch identification and duplicate-upload protection.
+-   Durable, partitioned raw storage in S3 Bronze.
+-   Data standardization, business-key validation, and duplicate
+    detection.
+-   Separate Parquet outputs for accepted and rejected records.
+-   Stored-procedure-based loading of Silver data into Snowflake.
+-   Incremental Gold processing with Snowflake `MERGE` operations.
+-   Operational state tracking through DynamoDB.
+-   Workflow visibility through Step Functions execution history and
+    CloudWatch Logs.
 
 ## Architecture
 
-```text
-                 SOURCE DATA
-              DVD Rental CSV Files
-                       |
-                       v
-              AWS S3 - LANDING
-                       |
-                       v
-               AWS Step Functions
-                       |
-                       v
-              AWS Lambda Functions
-              (Batch Initialization)
-                       |
-                       v
-              INGESTION PROCESS
-                       |
-                       v
-                AWS S3 - BRONZE
-              Raw CSV / Batch Data
-                       |
-                       v
-              SILVER TRANSFORMATION
-                Python / Pandas
-                    PyArrow
-                       |
-               +-------+-------+
-               |               |
-               v               v
-          S3 - SILVER      S3 - QUARANTINE
-          Parquet Data      Rejected Records
-               |
-               v
-          SNOWFLAKE SILVER
-         Stages / File Formats
-          Stored Procedures
-               |
-               v
-          GOLD TRANSFORMATION
-             Python / SQL
-          Incremental MERGE
-               |
-               v
-           SNOWFLAKE GOLD
-        Dimension & Fact Tables
+``` text
+                 DVD RENTAL SOURCE CSV FILES
+                              |
+                              v
+                    AMAZON S3 - LANDING
+                    (CSV files + ready marker)
+                              |
+                              v
+                    AWS STEP FUNCTIONS
+                 DataForge-DVD-Rental-
+                    Ingestion-Workflow
+                              |
+                              v
+                       AWS LAMBDA
+                 Initialize Batch / Ingestion
+                              |
+                 +------------+-------------+
+                 |                          |
+                 v                          v
+          AMAZON DYNAMODB              AMAZON S3
+        Upload idempotency state       BRONZE (raw CSV)
+                                            |
+                                            v
+                                      AWS LAMBDA
+                                  Silver Transformation
+                                   Python / Pandas /
+                                       PyArrow
+                                            |
+                               +------------+------------+
+                               |                         |
+                               v                         v
+                         AMAZON S3                 AMAZON S3
+                          SILVER                  QUARANTINE
+                       Valid Parquet            Rejected Parquet
+                               |
+                               v
+                         SNOWFLAKE
+                       SILVER SCHEMA
+                 Stages / File Format / Procedures
+                               |
+                               v
+                          AWS LAMBDA
+                     Gold Transformation
+                               |
+                    +----------+-----------+
+                    |                      |
+                    v                      v
+              AMAZON DYNAMODB          SNOWFLAKE
+             Gold watermarks          GOLD SCHEMA
+                                     3 Dimensions
+                                      2 Facts
 ```
 
-**Supporting services:**
+**One-line data flow**
 
-- Amazon DynamoDB – Idempotency controls and processing watermarks.
-- Amazon CloudWatch – Logs and monitoring.
-- AWS IAM – Access management and execution permissions.
-- AWS Secrets Manager / environment configuration – Secure configuration management.
+`S3 Landing → Step Functions → Lambda ingestion → S3 Bronze → Lambda transformation → S3 Silver / Quarantine → Snowflake Silver → Lambda incremental Gold transformation → Snowflake Gold`
 
----
+CloudWatch Logs support Lambda monitoring and troubleshooting across the
+workflow.
 
 ## Technology Stack
 
-| Category | Technologies |
-|---|---|
-| Programming | Python, SQL |
-| Data Processing | Pandas, PyArrow |
-| Cloud Platform | Amazon Web Services |
-| Storage | Amazon S3 |
-| Serverless | AWS Lambda |
-| Orchestration | AWS Step Functions |
-| Metadata | Amazon DynamoDB |
-| Data Warehouse | Snowflake |
-| Data Format | CSV, Parquet |
-| Monitoring | Amazon CloudWatch |
-| Version Control | Git, GitHub |
+  -----------------------------------------------------------------------
+  Area                    Technology              Purpose
+  ----------------------- ----------------------- -----------------------
+  Programming             Python                  Ingestion,
+                                                  orchestration handlers,
+                                                  and transformation
+                                                  logic
 
----
+  Data processing         Pandas, PyArrow         Data standardization,
+                                                  validation, and Parquet
+                                                  output
 
-## Data Architecture
+  Object storage          Amazon S3               Landing, Bronze,
+                                                  Silver, and Quarantine
+                                                  storage
 
-### 1. Bronze Layer – Raw Data Ingestion
+  Serverless compute      AWS Lambda              Batch initialization,
+                                                  ingestion,
+                                                  transformation, and
+                                                  warehouse loading
 
-The Bronze layer stores source data in its original CSV format.
+  Orchestration           AWS Step Functions      Coordinates pipeline
+                                                  states and failure
+                                                  paths
 
-**Responsibilities:**
-- Discover source CSV files.
-- Initialize unique ingestion batches.
-- Upload and organize source files in Amazon S3.
-- Maintain batch-level metadata.
-- Preserve historical ingestion data.
-- Support repeatable batch processing.
+  Operational state       Amazon DynamoDB         Upload idempotency and
+                                                  Gold watermarks
 
-**S3 directory structure:**
+  Data warehouse          Snowflake               Silver storage, audit,
+                                                  and Gold analytical
+                                                  models
 
-```text
-bronze/
-├── actor/
-│   └── ingestion_date=YYYY-MM-DD/
-│       └── batch_id=<BATCH_ID>/
-│           └── actor.csv
-├── customer/
-├── film/
-├── inventory/
-├── rental/
-└── ...
+  Monitoring              Amazon CloudWatch       Lambda execution logs
+
+  Region                  AWS ap-south-1          Mumbai region
+  -----------------------------------------------------------------------
+
+## End-to-End Workflow
+
+The Step Functions state machine
+`DataForge-DVD-Rental-Ingestion-Workflow` coordinates the following
+activities:
+
+1.  **InitializeBatch** -- Invokes `DataForge-Initialize-Batch` to
+    create the processing context and check the upload batch in
+    DynamoDB.
+2.  **Duplicate choice** -- Routes an already-claimed upload batch away
+    from normal processing.
+3.  **TriggerIngestion** -- Invokes `DataForge-Trigger-Ingestion` to
+    select the intended Landing files, copy them to Bronze, and record
+    ingestion metadata.
+4.  **Ingestion status choice** -- Continues only when ingestion reports
+    success.
+5.  **RunSilverTransformation** -- Invokes
+    `DataForge-Silver-Transformation` to validate and transform Bronze
+    CSV data.
+6.  **CheckSilverStatus** -- Evaluates the Silver transformation result.
+7.  **LoadSnowflakeSilver** -- Invokes `DataForge-Load-Snowflake-Silver`
+    to call the Snowflake loading procedure.
+8.  **CheckSnowflakeLoadStatus** -- Evaluates the warehouse load result.
+9.  **RunGoldTransformation** -- Invokes `DataForge-Gold-Transformation`
+    to build or update the Gold models.
+10. **CheckGoldStatus** -- Evaluates Gold processing.
+11. **Terminal state** -- Reaches `IngestionCompleted` on success or
+    `IngestionFailed` on the failure path.
+
+The Lambda invocation integration uses the Step Functions Lambda
+integration pattern. The workflow extracts the Lambda response payload
+for downstream status checks.
+
+## Data Layers
+
+### 1. Landing -- Source intake
+
+The Landing bucket receives the source CSV files. A ready marker signals
+that an upload group is ready for processing. The upload batch context
+allows the workflow to select the intended group of files.
+
+Landing is the controlled intake location; Bronze is the durable
+raw-data layer.
+
+### 2. Bronze -- Raw data
+
+The ingestion Lambda copies source files from Landing to Bronze. Raw CSV
+files are retained by table, ingestion date, and processing batch.
+
+**S3 path convention**
+
+``` text
+bronze/<table>/ingestion_date=<YYYY-MM-DD>/batch_id=<BATCH_ID>/<table>.csv
 ```
 
-Each ingestion execution maintains its own batch identifier and ingestion date.
+Bronze provides replayable input for downstream transformation without
+depending on the original Landing upload.
 
-### 2. Silver Layer – Data Cleansing and Validation
+### 3. Silver -- Standardized and accepted data
 
-The Silver layer transforms raw CSV records into standardized Parquet datasets.
+The Silver Transformation Lambda reads Bronze CSV files using Python,
+Pandas, and PyArrow.
 
-**Processing operations:**
-- Standardize whitespace and null values.
-- Validate mandatory business keys.
-- Identify duplicate business keys within a batch.
-- Separate valid and invalid records.
-- Add ingestion metadata.
-- Write valid records in Parquet format.
+Implemented processing rules:
 
-**Data quality rules:**
+-   Read source fields as strings during initial ingestion to avoid
+    unintended type coercion.
+-   Trim leading and trailing whitespace.
+-   Normalize configured null-like values, including blank strings,
+    `NULL`, `NA`, `N/A`, `NONE`, and `UNKNOWN`.
+-   Apply configured business-key checks for each source table.
+-   Quarantine rows with missing business keys using
+    `MISSING_BUSINESS_KEY`.
+-   Detect duplicate business keys within a batch, retain the first
+    occurrence, and quarantine later occurrences using
+    `DUPLICATE_BUSINESS_KEY`.
+-   Add batch and ingestion-date lineage metadata.
+-   Write accepted records as Parquet.
 
-1. Missing business keys are rejected.
-2. Duplicate business keys within a batch are quarantined.
-3. The first occurrence of a duplicate key is retained.
-4. Common null representations are standardized.
+**S3 path convention**
 
-**Output:**
-- Silver: Validated and standardized Parquet records.
-- Quarantine: Rejected records with rejection reasons and source row numbers.
+``` text
+silver/<table>/ingestion_date=<YYYY-MM-DD>/batch_id=<BATCH_ID>/part-00000.parquet
+```
 
-### 3. Gold Layer – Analytical Data Modeling
+### 4. Quarantine -- Rejected data
 
-The Gold layer converts curated Silver datasets into analytical dimensional models.
+Rejected rows are preserved separately rather than silently discarded.
+Quarantine outputs retain quality context, including rejection reasons
+and source row information.
 
-**Responsibilities:**
-- Build dimension and fact tables.
-- Apply business transformations.
-- Implement incremental data processing.
-- Use Snowflake MERGE operations for insert and update processing.
-- Maintain per-target processing watermarks.
-- Support idempotent execution and controlled reruns.
+**S3 path convention**
 
-The current implementation includes three dimensions and two fact tables.
+``` text
+quarantine/<table>/ingestion_date=<YYYY-MM-DD>/batch_id=<BATCH_ID>/part-00000.parquet
+```
 
----
+The primary reconciliation rule is:
+
+`Source record count = Silver accepted record count + Quarantine record count`
+
+A zero-byte `_SUCCESS` marker may be present in Silver output
+directories. Snowflake stage loading should select Parquet data files
+rather than treating this marker as a data file.
+
+### 5. Snowflake Silver -- Curated warehouse layer
+
+The `DataForge-Load-Snowflake-Silver` Lambda invokes the parent
+Snowflake stored procedure to load staged Parquet data into Snowflake
+Silver.
+
+The Snowflake stage accesses the S3 Silver location through the
+configured external-stage integration and storage configuration.
+
+The parent procedure processes all 15 source tables through the child
+table-loading procedure. The child procedure handles the table load and
+writes table-level audit information.
+
+### 6. Snowflake Gold -- Analytical layer
+
+The `DataForge-Gold-Transformation` Lambda reads curated data from
+Snowflake Silver and builds the analytical models in Snowflake Gold.
+
+-   Applies business-oriented transformations.
+-   Processes each Gold target using its own watermark.
+-   Uses Snowflake `MERGE` logic to update matched business keys and
+    insert new keys.
+-   Advances a target watermark only after the corresponding warehouse
+    operation succeeds.
 
 ## Dataset
 
-The project uses the PostgreSQL DVD Rental sample dataset.
+The project uses the PostgreSQL DVD Rental sample dataset, with 15
+source tables:
 
-**Source tables (15):**
+`actor`, `address`, `category`, `city`, `country`, `customer`, `film`,
+`film_actor`, `film_category`, `inventory`, `language`, `payment`,
+`rental`, `staff`, and `store`.
 
-| # | Table | # | Table |
-|---|---|---|---|
-| 1 | actor | 9 | customer |
-| 2 | address | 10 | film |
-| 3 | category | 11 | inventory |
-| 4 | city | 12 | rental |
-| 5 | country | 13 | film_actor |
-| 6 | language | 14 | film_category |
-| 7 | store | 15 | payment |
-| 8 | staff | | |
+## AWS Components
 
-The pipeline supports both individual source tables and batch-based processing.
+### S3 buckets
 
----
+The implemented environment uses four buckets in `ap-south-1`:
 
-## AWS Workflow Orchestration
+-   Landing -- receives source CSV files and ready markers.
+-   Bronze -- stores raw CSV copies partitioned by table, ingestion
+    date, and batch.
+-   Silver -- stores accepted Parquet datasets.
+-   Quarantine -- stores rejected Parquet datasets and quality context.
 
-AWS Step Functions coordinates the pipeline execution.
+### Lambda functions
 
-The current serverless workflow includes:
+  -----------------------------------------------------------------------
+  Lambda function                     Responsibility
+  ----------------------------------- -----------------------------------
+  `DataForge-Initialize-Batch`        Creates batch context and
+                                      checks/claims the upload batch in
+                                      DynamoDB
 
-1. **InitializeBatch** – Initializes batch execution context.
-2. **TriggerIngestion** – Starts source ingestion.
-3. **SilverTransformation** – Validates and transforms Bronze data.
-4. **LoadSnowflakeSilver** – Loads curated Silver data into Snowflake.
+  `DataForge-Trigger-Ingestion`       Selects Landing files, copies them
+                                      to Bronze, and records ingestion
+                                      metadata
 
-The Gold transformation is implemented separately and uses incremental loading controls.
+  `DataForge-Silver-Transformation`   Validates and normalizes Bronze CSV
+                                      data; writes Silver and Quarantine
+                                      Parquet
 
----
+  `DataForge-Load-Snowflake-Silver`   Calls Snowflake stored procedures
+                                      to load Silver data and return load
+                                      status
 
-## Data Quality and Reconciliation
+  `DataForge-Gold-Transformation`     Reads Snowflake Silver, processes
+                                      incrementally, and merges Gold
+                                      models
+  -----------------------------------------------------------------------
 
-DataForge incorporates data quality checks at the Silver layer.
+### DynamoDB tables
 
-Key validation principles:
+  -----------------------------------------------------------------------------------
+  Table                               Partition key           Purpose
+  ----------------------------------- ----------------------- -----------------------
+  `DataForge-Ingestion-Idempotency`   `upload_batch_id`       Prevents duplicate
+                                                              processing of the same
+                                                              upload batch
 
-- Source records = Silver records + Quarantine records.
-- Duplicate business keys are identified.
-- Missing mandatory keys are rejected.
-- Rejected records retain their source row number and rejection reason.
-- Batch identifiers and ingestion dates provide traceability.
+  `dataforge-gold-watermark-dev`      `TARGET_TABLE`          Stores incremental
+                                                              processing progress for
+                                                              each Gold target
+  -----------------------------------------------------------------------------------
 
-Snowflake audit records and DynamoDB watermarks support downstream reconciliation.
+The confirmed Gold watermark attributes include `LAST_WATERMARK`,
+`LAST_BATCH_ID`, and `STATUS`.
 
----
+## Snowflake Data Model
 
-## Project Structure
+**Database:** `DATAFORGE_DVDRENTAL`
 
-```text
+**Schemas:** `SILVER`, `GOLD`, `CONTROL`
+
+**Confirmed Snowflake objects**
+
+  Object                    Name
+  ------------------------- ---------------------------------
+  Silver external stage     `SILVER.DATAFORGE_SILVER_STAGE`
+  Parquet file format       `DATAFORGE_PARQUET_FORMAT`
+  Silver load audit table   `CONTROL.SILVER_LOAD_AUDIT`
+  Parent procedure          `LOAD_ALL_SILVER_TABLES`
+  Child procedure           `LOAD_SILVER_TABLE`
+
+The parent procedure accepts `BATCH_ID` and `INGESTION_DATE`. The child
+procedure processes one table at a time, loads staged Parquet data, and
+records a table-level audit result.
+
+### Gold models
+
+  Gold table       Model type   Business key
+  ---------------- ------------ ---------------
+  `DIM_CUSTOMER`   Dimension    `CUSTOMER_ID`
+  `DIM_FILM`       Dimension    `FILM_ID`
+  `DIM_STORE`      Dimension    `STORE_ID`
+  `FACT_RENTAL`    Fact         `RENTAL_ID`
+  `FACT_PAYMENT`   Fact         `PAYMENT_ID`
+
+## Operational Controls
+
+### Batch identifiers
+
+The pipeline uses three distinct identifiers:
+
+  -----------------------------------------------------------------------
+  Identifier                          Meaning
+  ----------------------------------- -----------------------------------
+  `upload_batch_id`                   Identifies the uploaded group of
+                                      Landing files
+
+  `batch_id`                          Identifies the downstream
+                                      processing batch
+
+  `execution_id`                      Identifies a particular workflow,
+                                      Lambda, or stored-procedure
+                                      execution context
+  -----------------------------------------------------------------------
+
+These identifiers are related but not interchangeable.
+
+### Idempotency
+
+The `DataForge-Ingestion-Idempotency` DynamoDB table uses
+`upload_batch_id` as its partition key. It protects the workflow from
+duplicate upload notifications or repeated starts.
+
+### Incremental watermarks
+
+The `dataforge-gold-watermark-dev` table maintains a separate processing
+watermark for each Gold target. The Gold Lambda reads the current target
+watermark, selects eligible source changes, performs the Snowflake
+`MERGE`, and advances the watermark only after successful processing.
+
+Idempotency and watermarking solve different problems: idempotency
+protects batch execution, while watermarks track incremental progress
+for each analytical target.
+
+## Validation and Observed Results
+
+The following values are observed results from a documented successful
+run. They are evidence for that run, not fixed expected counts for every
+future batch.
+
+### Silver processing
+
+  Metric                            Observed result
+  ------------------------- -----------------------
+  Source tables processed                        15
+  Source records                              4,581
+  Silver accepted records                     1,767
+  Quarantined records                         2,814
+  Reconciliation              1,767 + 2,814 = 4,581
+
+### Gold processing
+
+  Gold table         Observed records
+  ---------------- ------------------
+  `DIM_CUSTOMER`                  222
+  `DIM_FILM`                      156
+  `DIM_STORE`                       1
+  `FACT_RENTAL`                   247
+  `FACT_PAYMENT`                   14
+  **Total**                   **640**
+
+### Validation checklist
+
+-   Confirm source count equals Silver plus Quarantine for each table
+    and batch.
+-   Review the parent Snowflake procedure result.
+-   Review the latest audit row per table and batch in
+    `CONTROL.SILVER_LOAD_AUDIT`.
+-   Confirm all five Gold targets exist and contain expected data.
+-   Validate Gold `MERGE` results and target watermarks.
+-   Confirm the Step Functions execution reaches `IngestionCompleted`.
+
+Example audit query:
+
+``` sql
+SELECT *
+FROM DATAFORGE_DVDRENTAL.CONTROL.SILVER_LOAD_AUDIT
+WHERE BATCH_ID = '<BATCH_ID>'
+QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY TABLE_NAME
+    ORDER BY STARTED_AT DESC, AUDIT_ID DESC
+) = 1
+ORDER BY TABLE_NAME;
+```
+
+## Monitoring and Troubleshooting
+
+  -----------------------------------------------------------------------
+  Investigation area                  What it helps verify
+  ----------------------------------- -----------------------------------
+  Step Functions execution history    Failed state, task input/output,
+                                      and returned errors
+
+  CloudWatch Logs                     Lambda processing details and
+                                      execution errors
+
+  S3 prefixes                         Expected Bronze, Silver, and
+                                      Quarantine objects
+
+  DynamoDB idempotency item           Whether an upload batch was already
+                                      claimed or processed
+
+  DynamoDB watermark item             Current incremental position for a
+                                      Gold target
+
+  Snowflake `SILVER_LOAD_AUDIT`       Table-level file and row load
+                                      outcomes
+
+  Snowflake Silver and Gold tables    Whether expected records reached
+                                      warehouse targets
+  -----------------------------------------------------------------------
+
+Implementation lessons:
+
+-   **S3 AccessDenied:** Verify that the policy is attached to the
+    execution role actually used by the function and grants the required
+    bucket/object permissions.
+-   **Snowflake audit lookup:** Child procedures create their own
+    execution IDs. Query by `BATCH_ID` and select the latest audit row
+    per table rather than relying only on the parent execution ID.
+-   **Snowflake `NO_NEW_FILES`:** A repeated load may correctly skip
+    files already recorded in Snowflake load history.
+-   **`_SUCCESS` marker:** Ensure stage file discovery and load logic
+    select Parquet data files.
+-   **Step Functions redrive:** Start a fresh execution when validating
+    a changed state-machine definition; a redrive may replay the
+    original execution definition.
+-   **Gold watermark:** Advance the watermark only after the
+    corresponding Snowflake `MERGE` succeeds.
+
+## Deployment Overview
+
+The documented implementation was deployed through the AWS Management
+Console.
+
+High-level deployment sequence:
+
+1.  Create and configure the Landing, Bronze, Silver, and Quarantine S3
+    buckets in the Mumbai region.
+2.  Create the DynamoDB idempotency and Gold watermark tables with their
+    required partition keys.
+3.  Configure the Snowflake database, schemas, stage, file format,
+    metadata/audit objects, target tables, and stored procedures.
+4.  Create Lambda execution roles and grant the required least-privilege
+    S3, DynamoDB, Snowflake configuration/secret, and logging
+    permissions.
+5.  Deploy the five Lambda functions and configure their environment
+    variables and runtime dependencies.
+6.  Create the Step Functions state machine and configure Lambda task
+    integrations, status checks, and failure paths.
+7.  Upload a controlled source batch to Landing and start or trigger the
+    workflow.
+8.  Validate Bronze, Silver, Quarantine, Snowflake Silver, Snowflake
+    Gold, and operational state.
+
+This is a high-level deployment overview, not a complete reproduction of
+every console setting or IAM policy. Exact environment variables and
+deployment configuration should be maintained in the relevant project
+files and deployment notes.
+
+## Repository Documentation
+
+The repository should document the implemented application and its
+supporting deployment assets. A suggested documentation layout is:
+
+``` text
 dataforge-dvd-rental-platform/
-│
+├── README.md
+├── architecture/
+│   ├── architecture-overview.md
+│   └── data-flow.md
 ├── aws/
 │   ├── lambda_handlers/
-│   │   ├── initialize_batch.py
-│   │   └── trigger_ingestion.py
-│   │
-│   └── orchestration/
-│       ├── step_function_iam.json
-│       └── step_function_definition.json
-│
-├── lambda/
-│   ├── silver_transformation/
-│   │   ├── lambda_function.py
-│   │   ├── requirements.txt
-│   │   └── README.md
-│   │
-│   ├── load_snowflake_silver/
-│   │   ├── lambda_function.py
-│   │   └── requirements.txt
-│   │
-│   └── gold_transformation/
-│       ├── gold_transformation.py
-│       └── requirements.txt
-│
+│   └── step_functions/
 ├── src/
-│   ├── config/
-│   │   └── settings.py
-│   │
 │   ├── ingestion/
-│   │   ├── batch_manager.py
-│   │   ├── file_discovery.py
-│   │   ├── ingestion_service.py
-│   │   ├── local_source.py
-│   │   ├── s3_source.py
-│   │   ├── source_factory.py
-│   │   └── source_file.py
-│   │
-│   ├── utils/
-│   │   ├── s3_client.py
-│   │   ├── snowflake_client.py
-│   │   └── setup_logger.py
-│   │
-│   └── warehouse/
-│       └── snowflake_loader.py
-│
-├── scripts/
+│   ├── transformations/
 │   ├── snowflake/
-│   └── upload_to_landing.py
-│
+│   └── utils/
+├── sql/
+│   ├── setup/
+│   ├── silver/
+│   └── gold/
 ├── tests/
-│   └── unit/
-│
-├── .env.example
-├── .gitignore
-├── requirements.txt
-├── requirements-dev.txt
-├── requirements-lambda.txt
-└── README.md
+├── docs/
+│   ├── project-handbook.md
+│   └── interview-preparation.md
+└── requirements.txt
 ```
 
-*The structure above represents the main application modules; individual files and deployment configurations may evolve.*
-
----
-
-## Local Development Setup
-
-### Prerequisites
-
-- Python 3.13
-- Git
-- AWS CLI v2
-- AWS account with appropriate IAM permissions
-- Snowflake account
-- Amazon S3 buckets
-- Required AWS Lambda execution roles
-
-### 1. Clone the Repository
-
-```bash
-git clone https://github.com/<YOUR_GITHUB_USERNAME>/dataforge-dvd-rental-platform.git
-
-cd dataforge-dvd-rental-platform
-```
-
-### 2. Create a Virtual Environment
-
-Linux / WSL:
-
-```bash
-python3 -m venv .venv
-
-source .venv/bin/activate
-```
-
-Windows PowerShell:
-
-```powershell
-python -m venv .venv
-
-.venv\Scripts\Activate.ps1
-```
-
-### 3. Install Dependencies
-
-```bash
-pip install --upgrade pip
-
-pip install -r requirements.txt
-```
-
-For development and testing:
-
-```bash
-pip install -r requirements-dev.txt
-```
-
-### 4. Configure Environment Variables
-
-Create your local environment file:
-
-```bash
-cp .env.example .env
-```
-
-Configure the required settings.
-
-Example:
-
-```env
-ENVIRONMENT=dev
-
-AWS_REGION=ap-south-1
-INGESTION_SOURCE=S3
-
-S3_LANDING_BUCKET=<landing-bucket>
-S3_LANDING_PREFIX=<landing-prefix>
-S3_BRONZE_BUCKET=<bronze-bucket>
-
-POSTGRES_HOST=<postgres-host>
-POSTGRES_PORT=5432
-POSTGRES_DATABASE=<database-name>
-POSTGRES_USER=<username>
-POSTGRES_PASSWORD=<password>
-
-SNOWFLAKE_ACCOUNT=<account>
-SNOWFLAKE_USER=<username>
-SNOWFLAKE_PASSWORD=<password>
-SNOWFLAKE_WAREHOUSE=<warehouse>
-SNOWFLAKE_DATABASE=<database>
-SNOWFLAKE_SCHEMA=<schema>
-```
-
-Configure only the variables required by the relevant execution mode. Check `.env.example` and the application settings for the exact configuration expected by each component.
-
-**Important:** Never commit `.env`, AWS credentials, Snowflake passwords, private keys, or other secrets to GitHub.
-
-### 5. Configure AWS CLI
-
-Configure your AWS profile:
-
-```bash
-aws configure --profile dvd-rental
-```
-
-Verify the active identity:
-
-```bash
-aws sts get-caller-identity --profile dvd-rental
-```
-
-### 6. Execute the Pipeline Locally
-
-Use the project's configured entry point:
-
-```bash
-python main.py
-```
-
-For local ingestion, configure:
-
-```env
-INGESTION_SOURCE=LOCAL
-```
-
-For S3 ingestion, configure:
-
-```env
-INGESTION_SOURCE=S3
-```
-
----
-
-## Monitoring and Audit
-
-The platform uses multiple layers of operational tracking.
-
-| Service | Responsibility |
-|---|---|
-| CloudWatch | Lambda logs and execution monitoring |
-| Step Functions | Workflow execution tracking |
-| DynamoDB | Idempotency and Gold watermarks |
-| Snowflake | Silver load audit and Gold processing results |
-| Amazon S3 | Historical batch storage and processing outputs |
-
-Batch-level metadata helps track source files, ingestion dates, processing status, and execution outcomes.
-
----
-
-## Deployment Strategy
-
-The AWS deployment uses a serverless architecture.
-
-Core components:
-
-1. Create and configure S3 buckets.
-2. Configure IAM roles and execution policies.
-3. Deploy Lambda functions.
-4. Configure Step Functions state machine.
-5. Configure DynamoDB metadata and watermark tables.
-6. Configure Snowflake connectivity and required database objects.
-7. Configure environment variables and secrets.
-8. Execute an end-to-end batch.
-9. Validate Silver, Quarantine, Snowflake audit, and Gold outputs.
-
-The project also explores infrastructure automation using Terraform. The current deployment workflow should be treated as console-based unless the corresponding infrastructure-as-code configurations are included in the repository.
-
----
-
-## Future Enhancements
-
-- Introduce AWS Glue and PySpark for larger-scale transformations.
-- Implement comprehensive referential integrity validation.
-- Improve automated data quality reporting.
-- Add centralized pipeline monitoring and alerting.
-- Expand automated integration and end-to-end tests.
-- Implement CI/CD using GitHub Actions.
-- Manage infrastructure consistently using Terraform.
-- Add automated documentation for pipeline execution and recovery.
-
----
-
-## Learning Outcomes
-
-This project demonstrates practical experience with:
-
-- Modern Data Engineering Architecture.
-- AWS Serverless Data Pipelines.
-- Python-based ETL Development.
-- Data Quality and Validation.
-- Medallion Architecture.
-- Snowflake Data Warehousing.
-- Incremental Data Processing.
-- Idempotent Data Loading.
-- Workflow Orchestration.
-- Cloud Monitoring and Troubleshooting.
-
----
-
-## Author
-
-**Sai Teja Kolagani**
-
-Cloud & Data Engineering | AWS | Python | SQL | Snowflake
-
-- GitHub: https://github.com/saiteja-kolagani
-- LinkedIn: https://www.linkedin.com/in/sai-teja-kolagani/
-
----
-
-## License
-
-This project is intended for educational and portfolio purposes. Add an appropriate open-source license before permitting reuse or redistribution.
-
+This is a suggested documentation structure. Reconcile it with the
+actual repository tree before treating it as the exact code layout.
+
+## Security Notes
+
+Before publishing the repository:
+
+-   Do not commit AWS access keys, credentials, private keys, passwords,
+    or connection strings.
+-   Keep `.env` and other local secret files out of version control.
+-   Use placeholders for account-specific resource identifiers in public
+    documentation where appropriate.
+-   Verify IAM policies and deployed resource names before publishing
+    them.
+-   Do not publish sensitive screenshots or environment configuration.
+-   Verify CloudWatch retention, alarms, and dashboards before claiming
+    they are configured.
+
+------------------------------------------------------------------------
+
+## Project Summary
+
+DataForge demonstrates an end-to-end batch data engineering workflow
+using AWS serverless services and Snowflake. It combines batch-aware
+ingestion, immutable raw storage, data quality validation, quarantine
+handling, warehouse loading, incremental dimensional modelling, and
+operational controls into one orchestrated pipeline.
+
+**Architecture:** S3 Landing → Bronze → Silver / Quarantine → Snowflake
+Silver → Snowflake Gold
+
+**Core services:** Amazon S3, AWS Lambda, AWS Step Functions, DynamoDB,
+CloudWatch, and Snowflake.
