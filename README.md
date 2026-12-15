@@ -548,53 +548,9 @@ every console setting or IAM policy. Exact environment variables and
 deployment configuration should be maintained in the relevant project
 files and deployment notes.
 
-## Repository Documentation
 
-The repository should document the implemented application and its
-supporting deployment assets. A suggested documentation layout is:
 
-``` text
-dataforge-dvd-rental-platform/
-├── README.md
-├── architecture/
-│   ├── architecture-overview.md
-│   └── data-flow.md
-├── aws/
-│   ├── lambda_handlers/
-│   └── step_functions/
-├── src/
-│   ├── ingestion/
-│   ├── transformations/
-│   ├── snowflake/
-│   └── utils/
-├── sql/
-│   ├── setup/
-│   ├── silver/
-│   └── gold/
-├── tests/
-├── docs/
-│   ├── project-handbook.md
-│   └── interview-preparation.md
-└── requirements.txt
 ```
-
-This is a suggested documentation structure. Reconcile it with the
-actual repository tree before treating it as the exact code layout.
-
-## Security Notes
-
-Before publishing the repository:
-
--   Do not commit AWS access keys, credentials, private keys, passwords,
-    or connection strings.
--   Keep `.env` and other local secret files out of version control.
--   Use placeholders for account-specific resource identifiers in public
-    documentation where appropriate.
--   Verify IAM policies and deployed resource names before publishing
-    them.
--   Do not publish sensitive screenshots or environment configuration.
--   Verify CloudWatch retention, alarms, and dashboards before claiming
-    they are configured.
 
 ------------------------------------------------------------------------
 
