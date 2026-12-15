@@ -1,3 +1,0 @@
-# DataForge - Local Silver processing dependencies
-
-pyspark==4.1.2

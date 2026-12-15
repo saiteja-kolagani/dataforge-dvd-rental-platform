@@ -1,4 +1,6 @@
-# DataForge - AWS Lambda runtime dependencies
-# Target: AWS Lambda Python 3.12, x86_64
 
--r requirements.txt
+# DataForge - Snowflake Silver Loader Lambda
+# Runtime: Python 3.13, x86_64
+
+snowflake-connector-python==4.8.1
+python-dotenv==1.2.3
