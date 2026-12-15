@@ -1,0 +1,4 @@
+# Provided by the "AWSSDKPandas" managed Lambda layer - do not bundle:
+pandas>=2.0
+pyarrow>=14
+boto3

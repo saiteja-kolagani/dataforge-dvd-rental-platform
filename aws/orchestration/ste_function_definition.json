@@ -1,0 +1,221 @@
+{
+  "Comment": "DataForge DVD Rental ingestion orchestration workflow",
+  "StartAt": "InitializeBatch",
+  "States": {
+    "InitializeBatch": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-south-1:059502757297:function:DataForge-Initialize-Batch",
+        "Payload.$": "$"
+      },
+      "ResultSelector": {
+        "Payload.$": "$.Payload"
+      },
+      "ResultPath": "$.initializeResult",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.workflowError",
+          "Next": "InitializationFailed"
+        }
+      ],
+      "Next": "CheckInitializationStatus"
+    },
+    "CheckInitializationStatus": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.initializeResult.Payload.status",
+          "StringEquals": "DUPLICATE",
+          "Next": "DuplicateBatch"
+        },
+        {
+          "Variable": "$.initializeResult.Payload.status",
+          "StringEquals": "SUCCESS",
+          "Next": "TriggerIngestion"
+        }
+      ],
+      "Default": "InitializationFailed"
+    },
+    "TriggerIngestion": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-south-1:059502757297:function:DataForge-Trigger-Ingestion",
+        "Payload": {
+          "batch.$": "$.initializeResult.Payload.batch",
+          "upload_batch_id.$": "$.initializeResult.Payload.upload_batch_id",
+          "source_prefix.$": "$.initializeResult.Payload.source_prefix",
+          "execution_id.$": "$.initializeResult.Payload.execution_id"
+        }
+      },
+      "ResultSelector": {
+        "Payload.$": "$.Payload"
+      },
+      "ResultPath": "$.ingestionResult",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.workflowError",
+          "Next": "IngestionFailed"
+        }
+      ],
+      "Next": "CheckIngestionStatus"
+    },
+    "CheckIngestionStatus": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.ingestionResult.Payload.status",
+          "StringEquals": "SUCCESS",
+          "Next": "RunSilverTransformation"
+        }
+      ],
+      "Default": "IngestionFailed"
+    },
+    "RunSilverTransformation": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-south-1:059502757297:function:DataForge-Silver-Transformation-Container",
+        "Payload": {
+          "BATCH_ID.$": "$.initializeResult.Payload.batch.batch_id",
+          "INGESTION_DATE.$": "$.initializeResult.Payload.batch.ingestion_date",
+          "BRONZE_BUCKET": "dataforge-dvdrental-bronze-059502757297-ap-south-1",
+          "SILVER_BUCKET": "dataforge-dvdrental-silver-059502757297-ap-south-1",
+          "QUARANTINE_BUCKET": "dataforge-dvdrental-quarantine-059502757297-ap-south-1"
+        }
+      },
+      "ResultSelector": {
+        "Payload.$": "$.Payload"
+      },
+      "ResultPath": "$.silverResult",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.workflowError",
+          "Next": "IngestionFailed"
+        }
+      ],
+      "Next": "CheckSilverTransformationStatus"
+    },
+    "CheckSilverTransformationStatus": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.silverResult.Payload.status",
+          "StringEquals": "SUCCESS",
+          "Next": "LoadSnowflakeSilver"
+        }
+      ],
+      "Default": "IngestionFailed"
+    },
+    "LoadSnowflakeSilver": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-south-1:059502757297:function:DataForge-Load-Snowflake-Silver",
+        "Payload": {
+          "batch_id.$": "$.initializeResult.Payload.batch.batch_id",
+          "ingestion_date.$": "$.initializeResult.Payload.batch.ingestion_date"
+        }
+      },
+      "ResultSelector": {
+        "Payload.$": "$.Payload"
+      },
+      "ResultPath": "$.snowflakeResult",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.workflowError",
+          "Next": "IngestionFailed"
+        }
+      ],
+      "Next": "CheckSnowflakeLoadStatus"
+    },
+    "CheckSnowflakeLoadStatus": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.snowflakeResult.Payload.status",
+          "StringEquals": "SUCCESS",
+          "Next": "IngestionCompleted"
+        }
+      ],
+      "Default": "IngestionFailed"
+    },
+    "DuplicateBatch": {
+      "Type": "Succeed"
+    },
+    "IngestionCompleted": {
+      "Type": "Succeed"
+    },
+    "InitializationFailed": {
+      "Type": "Fail",
+      "Error": "DataForge.BatchInitializationFailed",
+      "Cause": "Batch initialization failed or returned an unexpected status."
+    },
+    "IngestionFailed": {
+      "Type": "Fail",
+      "Error": "DataForge.IngestionFailed",
+      "Cause": "Ingestion, Lambda transformation, or Snowflake loading failed."
+    }
+  }
+}

@@ -1,89 +1,44 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+dynamodb-key.json
+*.pem
+*.key
 
-# ==========================================
-# DataForge - DVD Rental Data Engineering
-# ==========================================
+# Python environments and cache
+.venv/
+.venv-linux/
+venv/
+dvdenv/
+__pycache__/
+*.py[cod]
 
-# Raw datasets
-data/
-data/raw/*.csv
+
+# Generated deployment artifacts
+*.zip
+build/
+dist/
+lambda-package/
+*/package/
 
 # Logs
 logs/
 *.log
 
-# Environment variables and secrets
-.env
-.env.*
-!.env.example
-
-# Python virtual environments
-.venv/
-venv/
-dvdenv/
-
-# Python cache
-__pycache__/
-*.py[cod]
-*$py.class
-
-# Generated Lambda deployment packages
-lambda-package/
-*.zip
-
-# Temporary AWS test files
-dynamodb-key.json
-initialize-response.json
-trigger-response.json
+# Data and temporary outputs
+data/
+*_response.json
+*_test_output.json
+scripts/*_dvdrental.json
 
 # Test artifacts
 .pytest_cache/
 .coverage
 htmlcov/
 
-# IDE and editor settings
+# IDE and OS
 .vscode/
 .idea/
-
-# OS files
 .DS_Store
 Thumbs.db
-
-# Generated Lambda deployment package
-lambda-package/
-
-# Lambda deployment ZIPs
-*.zip
-
-# Generated ready-marker files
-scripts/*_dvdrental.json
-
-# Local data and logs
-data/raw/*.csv
-logs/
-*.log
-
-# Environment and secrets
-.env
-.env.*
-!.env.example
-
-# Python environments
-.venv/
-venv/
-dvdenv/
-
-# Python cache
-__pycache__/
-*.py[cod]
-
-# Temporary test outputs
-dynamodb-key.json
-initialize-response.json
-trigger-response.json
-
-# Generated deployment artifacts
-build/
-
-# AWS CLI V2 installer files
-awscli2.zip
-aws-cli-v2/
